@@ -22,6 +22,28 @@ import {
 import * as client from "../services/tasksClient.js";
 import { describeApiError } from "../services/tasksClient.js";
 import { renderResult, taskToMarkdown, tasksToMarkdown, truncateItems } from "../format.js";
+import {
+  deleteReminder,
+  reminderNote,
+  syncReminderDetails,
+  upsertReminder,
+  type ReminderResult,
+} from "../services/reminders.js";
+
+/** Date-only `due` (midnight UTC, as the Tasks API expects) taken from the timestamp's own calendar date. */
+function dateOnlyDue(dueDatetime: string): string {
+  return `${dueDatetime.slice(0, 10)}T00:00:00.000Z`;
+}
+
+/** Renders a task result, attaching the Calendar reminder outcome (if any) to both JSON and markdown. */
+function renderWithReminder(
+  format: Parameters<typeof renderResult>[0],
+  task: Parameters<typeof taskToMarkdown>[0],
+  reminder?: ReminderResult
+) {
+  if (!reminder || reminder.status === "none") return renderResult(format, task, taskToMarkdown(task));
+  return renderResult(format, { ...task, reminder }, taskToMarkdown(task) + reminderNote(reminder));
+}
 
 export function registerTaskTools(server: McpServer): void {
   server.registerTool(
@@ -120,6 +142,10 @@ Args:
   - title (string): Task title
   - notes (string, optional): Free-text description
   - due (RFC 3339 string, optional): Due date, e.g. '2026-09-10T00:00:00Z' (Google Tasks stores date only, not time)
+  - due_datetime (RFC 3339 string with UTC offset, optional): Exact due time, e.g. '2026-12-02T20:00:00-05:00'.
+    Creates a linked Google Calendar event "[DUE] <title>" at that time with popup reminders (24h/12h/4h before
+    by default), since Google Tasks itself cannot notify. If 'due' is omitted, it is derived from this value.
+    If the Calendar write fails the task is still created and the result includes a warning.
   - parent_task_id (string, optional): Create as a subtask of this task
   - previous_task_id (string, optional): Place this task after the given task in list order
   - response_format ('markdown' | 'json'): Output format (default: 'markdown')
@@ -138,11 +164,21 @@ Examples:
           taskListId: params.tasklist_id,
           title: params.title,
           notes: params.notes,
-          due: params.due,
+          due: params.due ?? (params.due_datetime ? dateOnlyDue(params.due_datetime) : undefined),
           parent: params.parent_task_id,
           previous: params.previous_task_id,
         });
-        return renderResult(params.response_format, task, taskToMarkdown(task));
+        const reminder = params.due_datetime
+          ? await upsertReminder({
+              taskId: task.id,
+              taskListId: params.tasklist_id,
+              title: task.title,
+              notes: task.notes,
+              link: task.webViewLink,
+              dueDatetime: params.due_datetime,
+            })
+          : undefined;
+        return renderWithReminder(params.response_format, task, reminder);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: describeApiError(error) }] };
       }
@@ -161,6 +197,9 @@ Args:
   - title (string, optional): New title
   - notes (string, optional): New notes (pass '' to clear)
   - due (RFC 3339 string or null, optional): New due date, or null to clear it
+  - due_datetime (RFC 3339 string with UTC offset, or null, optional): New exact due time. Creates the linked
+    Calendar reminder event, or updates it in place if one exists (no duplicates). null deletes the event.
+    Setting status to 'completed' also deletes it.
   - status ('needsAction' | 'completed', optional): New status — prefer google_tasks_complete_task/reopen_task instead
   - response_format ('markdown' | 'json'): Output format (default: 'markdown')
 
@@ -180,6 +219,7 @@ Error Handling:
         params.title === undefined &&
         params.notes === undefined &&
         params.due === undefined &&
+        params.due_datetime === undefined &&
         params.status === undefined
       ) {
         return {
@@ -187,7 +227,7 @@ Error Handling:
           content: [
             {
               type: "text" as const,
-              text: "Error: Provide at least one field to update (title, notes, due, or status).",
+              text: "Error: Provide at least one field to update (title, notes, due, due_datetime, or status).",
             },
           ],
         };
@@ -198,10 +238,26 @@ Error Handling:
           taskId: params.task_id,
           title: params.title,
           notes: params.notes,
-          due: params.due,
+          // `due: null` must still clear the date, so don't use `??` here.
+          due: params.due !== undefined ? params.due : params.due_datetime ? dateOnlyDue(params.due_datetime) : undefined,
           status: params.status,
         });
-        return renderResult(params.response_format, task, taskToMarkdown(task));
+        let reminder: ReminderResult | undefined;
+        if (params.due_datetime === null || params.status === "completed") {
+          reminder = await deleteReminder(task.id);
+        } else if (params.due_datetime) {
+          reminder = await upsertReminder({
+            taskId: task.id,
+            taskListId: params.tasklist_id,
+            title: task.title,
+            notes: task.notes,
+            link: task.webViewLink,
+            dueDatetime: params.due_datetime,
+          });
+        } else if (params.title !== undefined || params.notes !== undefined) {
+          reminder = await syncReminderDetails({ taskId: task.id, title: params.title, notes: params.notes });
+        }
+        return renderWithReminder(params.response_format, task, reminder);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: describeApiError(error) }] };
       }
@@ -233,7 +289,9 @@ Examples:
           taskId: params.task_id,
           status: "completed",
         });
-        return renderResult(params.response_format, task, taskToMarkdown(task));
+        // The linked Calendar reminder is noise once the task is done.
+        const reminder = await deleteReminder(task.id);
+        return renderWithReminder(params.response_format, task, reminder);
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: describeApiError(error) }] };
       }
@@ -291,9 +349,17 @@ Error Handling:
     async (params: DeleteTaskInput) => {
       try {
         await client.deleteTask(params.tasklist_id, params.task_id);
+        const reminder = await deleteReminder(params.task_id);
         return {
-          content: [{ type: "text" as const, text: `Deleted task \`${params.task_id}\`.` }],
-          structuredContent: { deleted: true, task_id: params.task_id, tasklist_id: params.tasklist_id },
+          content: [
+            { type: "text" as const, text: `Deleted task \`${params.task_id}\`.${reminderNote(reminder)}` },
+          ],
+          structuredContent: {
+            deleted: true,
+            task_id: params.task_id,
+            tasklist_id: params.tasklist_id,
+            ...(reminder.status !== "none" ? { reminder } : {}),
+          },
         };
       } catch (error) {
         return { isError: true, content: [{ type: "text", text: describeApiError(error) }] };

@@ -30,6 +30,29 @@ There's no official Google Tasks MCP server, so this covers that. Full CRUD, OAu
 
 Every tool supports `response_format: "markdown" | "json"`.
 
+## Calendar reminders (`due_datetime`)
+
+Google Tasks has no notification mechanism: its `due` field is date-only and there is no reminders field. To get real alerts, `google_tasks_create_task` and `google_tasks_update_task` accept a **`due_datetime`** (full RFC 3339 timestamp with offset, e.g. `2026-12-02T20:00:00-05:00`). When it's set, the server creates a linked Google Calendar event and lets Calendar do the notifying:
+
+- Event title is `[DUE] <task title>`, starting at `due_datetime` (5 minutes long by default; set `GOOGLE_TASKS_REMINDER_EVENT_MINUTES=0` for zero-duration).
+- Default reminders are disabled; popups fire 24h, 12h, and 4h before (configurable, see below).
+- If `due` isn't given, the task's date-only `due` is derived from `due_datetime`.
+- **Link:** the task ID is stored on the event as a private extended property (`gtasksTaskId`), so there's no sidecar file; events are found again with a filtered `events.list`.
+- **Idempotent:** updating a task that already has an event patches that event instead of creating another. Changing a task's title/notes also updates the event.
+- **Cleanup:** completing a task (`google_tasks_complete_task`, or `update_task` with `status: "completed"`), deleting it, or passing `due_datetime: null` deletes the event. Reopening a task doesn't recreate it; call `update_task` with `due_datetime` again.
+- **Failures never fail the task.** If the Calendar write fails, the task is still created/updated, the error is logged to stderr, and the tool result includes a `reminder.warning`.
+
+Not covered: deleting a whole task list, or `clear_completed_tasks` on tasks whose events weren't removed earlier, leaves their reminder events behind.
+
+### Upgrading: re-authorize once
+
+Reminders need the `https://www.googleapis.com/auth/calendar.events` scope, which tokens issued by earlier versions don't have. After upgrading:
+
+1. Enable the **Google Calendar API** in your Cloud project (APIs & Services → Library).
+2. Re-run `google-tasks-mcp-auth` (or `npm run auth`) once. The consent screen will now ask for Calendar access too. The server picks up the new token without a restart.
+
+Until you do, task operations keep working; only reminder creation fails (with a warning telling you to re-authorize). If you never use `due_datetime`, no Calendar calls are made.
+
 ## Quick start
 
 From npm:
@@ -198,11 +221,14 @@ Codex, since it needs to open a browser and catch a loopback redirect.
 | `GOOGLE_TASKS_CLIENT_SECRET` | `~/.config/google-tasks-mcp-server/client_secret.json` | Path to the downloaded OAuth client JSON |
 | `GOOGLE_TASKS_TOKEN_PATH` | `~/.config/google-tasks-mcp-server/token.json` | Path where the cached OAuth token is stored |
 | `GOOGLE_TASKS_OAUTH_PORT` | `53682` | Loopback port used only during `npm run auth` |
+| `GOOGLE_TASKS_CALENDAR_ID` | `primary` | Calendar that reminder events are written to (use the calendar's ID from Calendar settings → Integrate calendar, e.g. for a "School & Classes" calendar) |
+| `GOOGLE_TASKS_REMINDER_MINUTES` | `1440,720,240` | Comma-separated popup offsets in minutes before due time (max 5) |
+| `GOOGLE_TASKS_REMINDER_EVENT_MINUTES` | `5` | Reminder event length in minutes (`0` = zero-duration) |
 
 ## Security notes
 
 - The client secret and cached token are plain files on disk (mode `0600` for the token). Never commit them (`.gitignore` already excludes `client_secret*.json`, `token.json`, `credentials/`).
-- The server requests the full `https://www.googleapis.com/auth/tasks` scope (read/write). For read-only access, edit `TASKS_SCOPE` in `src/constants.ts` to `.../auth/tasks.readonly` before running `npm run auth`. Write tools will then fail with a 403 from Google, which is expected.
+- The server requests the full `https://www.googleapis.com/auth/tasks` scope (read/write) plus `https://www.googleapis.com/auth/calendar.events` (used only for reminder events). For read-only Tasks access, edit `TASKS_SCOPE` in `src/constants.ts` to `.../auth/tasks.readonly` before running `npm run auth`. Write tools will then fail with a 403 from Google, which is expected. If you don't want Calendar access at all, remove `CALENDAR_EVENTS_SCOPE` from `OAUTH_SCOPES` in the same file; `due_datetime` reminders will then just report a warning.
 - Tool annotations mark deletion/clear operations as `destructiveHint: true` so MCP clients can warn or gate on them.
 - Nothing here talks to any server but Google's own APIs and, during `npm run auth`, a local loopback listener. No third-party backend involved.
 

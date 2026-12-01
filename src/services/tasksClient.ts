@@ -1,37 +1,11 @@
-import fs from "node:fs";
 import { google, tasks_v1 } from "googleapis";
 import { GaxiosError } from "gaxios";
-import { getAuthorizedClient } from "../auth.js";
-import { TOKEN_PATH } from "../constants.js";
+import { getSharedAuth } from "./authCache.js";
 import type { TaskListSummary, TaskSummary } from "../types.js";
 
-let cachedClient: tasks_v1.Tasks | null = null;
-let cachedTokenMtimeMs: number | null = null;
-
-function tokenMtimeMs(): number | null {
-  try {
-    return fs.statSync(TOKEN_PATH).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Returns the authorized Google Tasks API client, rebuilding it whenever token.json has
- * changed on disk since it was built. MCP clients keep this process alive for days, so
- * without the check a re-authorization (e.g. after Google expires the refresh token) had
- * no effect until the whole client app was restarted -- the server kept retrying the dead
- * token it loaded at startup. One stat per call is cheap next to the API round trip. Our
- * own refresh writes also bump the mtime; that just costs one rebuild from a fresh token.
- */
+/** Authorized Tasks API client; the underlying auth is rebuilt when token.json changes (see authCache.ts). */
 function getTasksApi(): tasks_v1.Tasks {
-  const mtime = tokenMtimeMs();
-  if (!cachedClient || mtime !== cachedTokenMtimeMs) {
-    const auth = getAuthorizedClient();
-    cachedClient = google.tasks({ version: "v1", auth });
-    cachedTokenMtimeMs = mtime;
-  }
-  return cachedClient;
+  return google.tasks({ version: "v1", auth: getSharedAuth() });
 }
 
 /** Maps a googleapis/gaxios error into a clear, actionable message for the agent. */

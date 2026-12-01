@@ -19,6 +19,17 @@ const rfc3339DateTime = () =>
     .refine((v) => !Number.isNaN(Date.parse(v)), "Must be a valid RFC 3339 / ISO 8601 timestamp")
     .describe("RFC 3339 timestamp, e.g. '2026-09-10T00:00:00Z'");
 
+// Unlike rfc3339DateTime, this demands an explicit UTC offset: a wall-clock time with no
+// zone would be silently interpreted in the server's timezone, firing reminders at the wrong hour.
+const dueDatetimeField = () =>
+  z
+    .string()
+    .regex(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i,
+      "Must be a full RFC 3339 timestamp with a UTC offset, e.g. '2026-12-02T20:00:00-05:00'"
+    )
+    .refine((v) => !Number.isNaN(Date.parse(v)), "Must be a valid RFC 3339 timestamp");
+
 export const taskListIdField = z
   .string()
   .min(1)
@@ -110,6 +121,13 @@ export const CreateTaskInputSchema = z
     due: rfc3339DateTime().optional().describe(
       "Due date/time as RFC 3339, e.g. '2026-09-10T00:00:00Z'. Google Tasks only stores the date portion."
     ),
+    due_datetime: dueDatetimeField()
+      .optional()
+      .describe(
+        "Exact due time as a full RFC 3339 timestamp with UTC offset, e.g. '2026-12-02T20:00:00-05:00'. " +
+          "Google Tasks can't store a time, so this creates a linked Google Calendar event with 24h/12h/4h " +
+          "popup reminders. If 'due' is omitted, the task's date-only due is derived from this value."
+      ),
     parent_task_id: z
       .string()
       .optional()
@@ -133,6 +151,14 @@ export const UpdateTaskInputSchema = z
       .union([rfc3339DateTime(), z.null()])
       .optional()
       .describe("New due date as RFC 3339, or null to clear the due date."),
+    due_datetime: z
+      .union([dueDatetimeField(), z.null()])
+      .optional()
+      .describe(
+        "New exact due time (RFC 3339 with UTC offset, e.g. '2026-12-02T20:00:00-05:00'); creates or updates the " +
+          "linked Calendar reminder event. Pass null to remove the reminder event. If 'due' is omitted, the " +
+          "date-only due is derived from this value."
+      ),
     status: z
       .enum(["needsAction", "completed"])
       .optional()

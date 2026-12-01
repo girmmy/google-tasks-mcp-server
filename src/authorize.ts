@@ -11,7 +11,7 @@
 import http from "node:http";
 import { URL } from "node:url";
 import { createOAuth2Client, saveToken, AuthConfigError } from "./auth.js";
-import { OAUTH_LOOPBACK_PORT, TASKS_SCOPE, TOKEN_PATH, CLIENT_SECRET_PATH } from "./constants.js";
+import { OAUTH_LOOPBACK_PORT, OAUTH_SCOPES, TOKEN_PATH, CLIENT_SECRET_PATH } from "./constants.js";
 
 async function openInBrowser(url: string): Promise<void> {
   // Best-effort convenience only — if this fails (headless/remote environment),
@@ -42,7 +42,7 @@ async function main(): Promise<void> {
   const authUrl = client.generateAuthUrl({
     access_type: "offline",
     prompt: "consent", // ensures a refresh_token is issued even on re-auth
-    scope: [TASKS_SCOPE],
+    scope: OAUTH_SCOPES,
   });
 
   console.log("Google Tasks MCP server — authorization\n");

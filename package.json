@@ -42,6 +42,7 @@
     "build": "tsc && chmod +x dist/index.js dist/authorize.js",
     "clean": "rm -rf dist",
     "auth": "tsx src/authorize.ts",
+    "test": "npm run build && node --test test/reminders.test.mjs",
     "prepublishOnly": "npm run clean && npm run build"
   },
   "engines": {
