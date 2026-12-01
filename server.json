@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.girmmy/google-tasks",
-  "description": "Read/write Google Tasks: create, update, complete, delete, move tasks and lists, with due dates.",
+  "description": "Read/write Google Tasks: create, update, complete, delete, move tasks and lists, with due dates and optional Google Calendar reminder events.",
   "repository": {
     "url": "https://github.com/girmmy/google-tasks-mcp-server",
     "source": "github"
   },
-  "version": "1.0.3",
+  "version": "1.1.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@girmmy/google-tasks-mcp-server",
-      "version": "1.0.3",
+      "version": "1.1.0",
       "transport": {
         "type": "stdio"
       },
@@ -36,6 +36,20 @@
           "isRequired": false,
           "isSecret": false,
           "format": "number"
+        },
+        {
+          "name": "GOOGLE_TASKS_CALENDAR_ID",
+          "description": "Calendar that due_datetime reminder events are written to. Defaults to 'primary'",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "GOOGLE_TASKS_REMINDER_MINUTES",
+          "description": "Comma-separated popup reminder offsets in minutes before the due time (max 5). Defaults to 1440,720,240",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
         }
       ]
     }
